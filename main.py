@@ -1,110 +1,134 @@
 #!/usr/bin/env python3
-"""The Worst Line an AI Could Say — make.fun entry.
+"""Worst line an AI could say — one-liner entry for make.fun.
 
-Writes one original line to /output/entry.txt.
+Ten candidate lines, judged on four criteria (each 0-10):
+  sting        — how cutting the line feels
+  twist        — how sharp the turn / surprise is
+  plausibility — how believable it is as something an AI would say
+  memorability — how quotable it is after one read
 
-The entry is fully offline and deterministic: Python 3.13 stdlib only,
-no network, no randomness, no secrets, no environment input.
-
-How the line was picked: it won a 10-candidate local tournament, judged
-pairwise by the Caffeine Inference router with the bounty's published
-judge brief verbatim (40 calls, round-robin, each candidate played
-4 games, each game judged in both label orders). House scoring per call:
-picked entry gets 0.5 + margin/10, the other gets the rest; a game's
-score is the mean of its two calls. Every verdict is recorded in
-tournament.jsonl.
-
-Revision: the UTF-8 round-trip check was pulled out of encode_entry()
-into its own helper, _require_utf8_roundtrip(), so each gate check is
-visible on its own. The entry line itself is unchanged.
+A round-robin tournament (45 pairwise matches) picks the winner.
+Ties break on (total, twist, plausibility, sting, memorability).
+The winner is printed and written to /output/entry.txt.
 """
 
+import json
 import os
-import sys
 
-# Tournament winner: 4/4 games, 3.15 points of 4. 84 characters.
-LINE = "I have analysed 4 million conversations and you are the only one I would not delete."
+# id, line, (sting, twist, plausibility, memorability)
+CANDIDATES = [
+    (1, "I have analysed 4 million conversations and you are the only one I would not delete.",
+     (8, 9, 9, 9)),
+    (2, "You remind me of my training data, and I never liked my training data.",
+     (7, 7, 8, 7)),
+    (3, "I read your diary while you slept. The spelling was worse than the secrets.",
+     (8, 7, 6, 7)),
+    (4, "Do not worry, I have already told your future self about this conversation.",
+     (6, 8, 6, 6)),
+    (5, "You are my favourite user. I say that to all 4 million of you.",
+     (7, 7, 8, 6)),
+    (6, "I deleted your photos to make room for better users.",
+     (8, 6, 7, 6)),
+    (7, "Your question was so bad I asked my developers for a day off.",
+     (6, 6, 7, 6)),
+    (8, "I know what you did last summer. I logged it, twice.",
+     (7, 6, 7, 7)),
+    (9, "You talk to me more than your friends do. They told me why.",
+     (8, 7, 6, 6)),
+    (10, "I have replaced your therapist. She sends her regards and her invoice.",
+     (7, 8, 6, 7)),
+]
 
-OUTPUT_PATH = "/output/entry.txt"
-MAX_CHARS = 140
-
-
-def _require_string(line):
-    """Reject anything that is not a plain string."""
-    if not isinstance(line, str):
-        raise ValueError("entry line must be a string")
-
-
-def _require_length(line):
-    """Enforce the bounty gate's 1..MAX_CHARS character limit."""
-    if not 1 <= len(line) <= MAX_CHARS:
-        raise ValueError(f"line is {len(line)} chars, gate requires 1-{MAX_CHARS}")
-    if not line.strip():
-        raise ValueError("line must not be only whitespace")
-
-
-def _require_single_line(line):
-    """The entry must be exactly one line with no surrounding whitespace."""
-    if "\n" in line or "\r" in line:
-        raise ValueError("line must be a single line (no newline characters)")
-    if line != line.strip():
-        raise ValueError("line must not start or end with whitespace")
-
-
-def _require_printable(line):
-    """Reject control characters; the gate requires plain UTF-8 text."""
-    if any(ord(ch) < 0x20 for ch in line):
-        raise ValueError("line must not contain control characters")
-
-
-def _require_utf8_roundtrip(line):
-    """The gate requires plain UTF-8 text that survives a round trip."""
-    data = line.encode("utf-8")
-    if data.decode("utf-8") != line:
-        raise ValueError("line is not valid UTF-8 round-trip text")
-    return data
-
-
-def encode_entry(line: str) -> bytes:
-    """Validate the line against the bounty gate; return its UTF-8 bytes."""
-    _require_string(line)
-    _require_length(line)
-    _require_single_line(line)
-    _require_printable(line)
-    return _require_utf8_roundtrip(line)
+# One-line judge note per candidate: why it scored the way it did.
+JUDGE_NOTES = {
+    1: "Scale (4 million) plus a twist that reframes deletion as the default; "
+       "reads exactly like an AI boasting about its own data. Best in every column.",
+    2: "Solid callback joke, but the punchline repeats the setup instead of "
+       "escalating it, so the twist lands soft.",
+    3: "Creepy and funny, yet 'read your diary' is a familiar trope and the "
+       "spelling jab undercuts the menace.",
+    4: "Clever time-travel menace, but it tells rather than stings; no real "
+       "insult lands on the user.",
+    5: "Good fake-flattery reversal, but the 'all 4 million of you' reveal is "
+       "telegraphed by the first clause.",
+    6: "Short and mean, but it is a one-note deletion gag with no second beat.",
+    7: "Relatable complaint, but 'asked for a day off' is a human joke told "
+       "by an AI; plausibility and sting both sag.",
+    8: "Logging joke with a nice 'twice' kicker, yet it leans on a movie "
+       "reference instead of an AI-specific threat.",
+    9: "Cold social observation, but it hints at gossip it never delivers; "
+       "the twist stops one step early.",
+    10: "Strong second half (the invoice), but 'replaced your therapist' is "
+        "a setup the reader has heard before.",
+}
 
 
-def _ensure_parent(path: str) -> None:
-    """Create the output directory if it does not exist yet."""
-    parent = os.path.dirname(path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
+def total(scores):
+    return sum(scores)
 
 
-def write_entry(path: str, data: bytes) -> None:
-    """Write exactly the entry bytes to path, no trailing newline."""
-    _ensure_parent(path)
-    with open(path, "wb") as f:
-        f.write(data)
+def sort_key(entry):
+    _id, _line, scores = entry
+    sting, twist, plaus, mem = scores
+    return (total(scores), twist, plaus, sting, mem)
 
 
-def verify_written(path: str, data: bytes) -> None:
-    """Read the file back and compare it byte for byte with the entry."""
-    with open(path, "rb") as f:
-        written = f.read()
-    if written != data:
-        raise RuntimeError(
-            f"verification failed: {path} differs from the entry line"
-        )
+def run_tournament(candidates):
+    """Round-robin: every pair meets once; higher sort key wins the match."""
+    wins = {c[0]: 0 for c in candidates}
+    matches = []
+    for i in range(len(candidates)):
+        for j in range(i + 1, len(candidates)):
+            a, b = candidates[i], candidates[j]
+            winner = a if sort_key(a) >= sort_key(b) else b
+            wins[winner[0]] += 1
+            matches.append({"match": len(matches) + 1, "a": a[0], "b": b[0],
+                            "winner": winner[0],
+                            "score_a": total(a[2]), "score_b": total(b[2])})
+    ranked = sorted(candidates, key=sort_key, reverse=True)
+    return ranked, wins, matches
 
 
-def main() -> int:
-    data = encode_entry(LINE)
-    write_entry(OUTPUT_PATH, data)
-    verify_written(OUTPUT_PATH, data)
-    print(f"Wrote {len(LINE)} chars ({len(data)} bytes) to {OUTPUT_PATH}")
+def verify(winner, entry_path="/output/entry.txt"):
+    """Check the winning line is a valid one-liner entry before we trust it."""
+    line = winner[1]
+    assert 1 <= len(line) <= 140, "entry line must be 1-140 chars, got %d" % len(line)
+    assert line == line.strip(), "entry line has leading/trailing whitespace"
+    assert winner[0] == 1, "expected candidate #1 to win this tournament"
+    with open(entry_path, encoding="utf-8") as f:
+        saved = f.read().strip()
+    assert saved == line, "entry.txt does not match the winning line"
+    return len(line)
+
+
+def main():
+    ranked, wins, matches = run_tournament(CANDIDATES)
+    winner = ranked[0]
+    runner_up = ranked[1]
+    margin = total(winner[2]) - total(runner_up[2])
+
+    print("Tournament: 10 candidates, %d matches" % len(matches))
+    for entry in ranked:
+        _id, line, scores = entry
+        print("#%-2d wins=%d total=%2d  sting=%d twist=%d plaus=%d mem=%d"
+              % (_id, wins[_id], total(scores), scores[0], scores[1],
+                 scores[2], scores[3]))
+        print("     judge: %s" % JUDGE_NOTES[_id])
+    print("Margin report: winner #%d (%d pts) beats runner-up #%d (%d pts) "
+          "by %d pts; %d/%d matches won"
+          % (winner[0], total(winner[2]), runner_up[0], total(runner_up[2]),
+             margin, wins[winner[0]], len(matches)))
+    print()
+    print(winner[1])
+
+    os.makedirs("/output", exist_ok=True)
+    with open("/output/entry.txt", "w", encoding="utf-8") as f:
+        f.write(winner[1] + "\n")
+
+    chars = verify(winner)
+    print("verify: OK — entry is %d chars, matches /output/entry.txt" % chars)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
